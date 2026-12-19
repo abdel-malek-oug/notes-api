@@ -9,7 +9,7 @@ import psycopg2.extras
 from flask import Flask, Response, g, jsonify, request
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 
-VERSION = "v1.2"
+VERSION = "v1.1"
 MODULES = ["Docker", "Kubernetes", "OpenShift", "Tekton", "Monitoring"]
 
 app = Flask(__name__)
@@ -119,7 +119,7 @@ def candidats():
     rows = query("""
         SELECT c.id, c.nom, c.prenom, c.email,
                COUNT(n.id) AS nb_notes, ROUND(AVG(n.note), 2) AS moyenne
-        FROM candidatz c
+        FROM candidats c
         LEFT JOIN notes n ON n.candidat_id = c.id
         GROUP BY c.id
         ORDER BY c.nom, c.prenom
