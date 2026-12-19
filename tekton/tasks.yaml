@@ -1,0 +1,293 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: git-clone
+spec:
+  description: Clone le depot Git et recupere le SHA du commit.
+  params:
+    - name: repo-url
+      type: string
+    - name: revision
+      type: string
+      default: main
+
+  workspaces:
+    - name: source
+
+  results:
+    - name: commit
+      description: SHA court du commit
+
+  steps:
+    - name: clone
+      image: registry.access.redhat.com/ubi9/nodejs-20
+      env:
+        - name: HOME
+          value: /tmp
+
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+
+        DEST="$(workspaces.source.path)"
+
+        find "$DEST" -mindepth 1 -delete
+
+        git config --global --add safe.directory "$DEST"
+
+        echo "== Clone du depot"
+
+        git clone --depth 1 \
+          --branch "$(params.revision)" \
+          "$(params.repo-url)" "$DEST"
+
+        cd "$DEST"
+
+        COMMIT=$(git rev-parse --short=7 HEAD)
+
+        echo "== Commit : $COMMIT"
+
+        git log -1 --format='   %an : %s'
+        ls -la
+
+        printf "%s" "$COMMIT" > $(results.commit.path)
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: build-image
+spec:
+  description: Construction avec une BuildConfig binaire OKD.
+
+  params:
+    - name: app-name
+      type: string
+      default: notes-api
+
+    - name: commit
+      type: string
+
+  workspaces:
+    - name: source
+
+  results:
+    - name: image-url
+      description: Reference exacte de l'image par digest
+
+    - name: image-digest
+      description: Digest de l'image construite
+
+  steps:
+    - name: build
+      image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+
+      env:
+        - name: HOME
+          value: /tmp
+
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+
+        APP="$(params.app-name)"
+
+        # 1. Creation de la BuildConfig au premier passage
+
+        if ! oc get bc "$APP" >/dev/null 2>&1; then
+
+          echo "== Creation de la BuildConfig binaire"
+
+          oc new-build \
+            --binary \
+            --strategy=docker \
+            --name="$APP" \
+            --to="$APP:latest"
+
+          oc patch bc "$APP" --type=merge -p \
+            '{"spec":{"resources":{"requests":{"cpu":"100m","memory":"256Mi"},"limits":{"cpu":"500m","memory":"1Gi"}}}}'
+
+        fi
+
+        # 2. Construction depuis le workspace
+
+        echo "== Lancement du build"
+
+        oc start-build "$APP" \
+          --from-dir="$(workspaces.source.path)" \
+          --follow --wait
+
+        BUILD="$APP-$(oc get bc "$APP" \
+          -o jsonpath='{.status.lastVersion}')"
+
+        # 3. Recuperation du digest
+
+        DIGEST=$(oc get build "$BUILD" \
+          -o jsonpath='{.status.output.to.imageDigest}')
+
+        REPO=$(oc get is "$APP" \
+          -o jsonpath='{.status.dockerImageRepository}')
+
+        test -n "$DIGEST"
+        test -n "$REPO"
+
+        echo "== Image : $REPO@$DIGEST"
+
+        # 4. Tag du commit Git
+
+        oc tag "$APP@$DIGEST" \
+          "$APP:$(params.commit)"
+
+        printf "%s" "$DIGEST" \
+          > $(results.image-digest.path)
+
+        printf "%s" "$REPO@$DIGEST" \
+          > $(results.image-url.path)
+
+        echo "== Construction OK"
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: deploy-api
+spec:
+  params:
+    - name: image
+      type: string
+
+    - name: commit
+      type: string
+
+  workspaces:
+    - name: source
+
+  steps:
+    - name: deploy
+      image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+
+      workingDir: $(workspaces.source.path)
+
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+
+        echo "== Deploiement de notes-api"
+
+        oc apply -f k8s/service.yaml
+
+        oc set image --local \
+          -f k8s/deployment.yaml \
+          notes-api="$(params.image)" \
+          -o yaml | oc apply -f -
+
+        oc annotate deployment notes-api \
+          kubernetes.io/change-cause="Tekton $(context.taskRun.name) - commit $(params.commit)" \
+          --overwrite
+
+        oc rollout status deployment/notes-api \
+          --timeout=180s
+
+        echo "== Deploiement OK"
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: smoke-test
+spec:
+  params:
+    - name: base-url
+      type: string
+      default: http://notes-api:8080
+
+  steps:
+    - name: test
+      image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+
+        for ENDPOINT in / /ready /candidats; do
+
+          echo "== Test de $ENDPOINT"
+
+          OK=false
+
+          for i in $(seq 1 10); do
+
+            CODE=$(curl -s --max-time 10 \
+              -o /tmp/response \
+              -w "%{http_code}" \
+              "$(params.base-url)$ENDPOINT") || CODE=000
+
+            echo "Tentative $i : HTTP $CODE"
+
+            if [ "$CODE" = "200" ]; then
+              cat /tmp/response
+              echo
+              OK=true
+              break
+            fi
+
+            sleep 3
+
+          done
+
+          if [ "$OK" != "true" ]; then
+            echo "== ECHEC : $ENDPOINT"
+            exit 1
+          fi
+
+        done
+
+        echo "== Smoke tests OK"
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: rollback-if-failed
+spec:
+  params:
+    - name: deployment-name
+      type: string
+      default: notes-api
+
+    - name: deploy-status
+      type: string
+
+    - name: smoke-status
+      type: string
+
+  steps:
+    - name: rollback
+      image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+
+        echo "Deploy : $(params.deploy-status)"
+        echo "Smoke test : $(params.smoke-status)"
+
+        if [ "$(params.deploy-status)" = "Failed" ] || \
+           [ "$(params.smoke-status)" = "Failed" ]; then
+
+          echo "== Echec detecte : rollback"
+
+          oc rollout undo \
+            deployment/$(params.deployment-name)
+
+          oc rollout status \
+            deployment/$(params.deployment-name) \
+            --timeout=180s
+
+          echo "== Rollback OK"
+
+        else
+
+          echo "== Aucun rollback necessaire"
+
+        fi
