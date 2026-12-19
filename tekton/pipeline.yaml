@@ -1,0 +1,98 @@
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: notes-api-pipeline
+spec:
+  params:
+    - name: repo-url
+      type: string
+      default: https://repo-dev.efi-academy.com/malek/notes-api.git
+
+    - name: revision
+      type: string
+      default: main
+
+    - name: image-name
+      type: string
+      default: notes-api
+
+    - name: deploy
+      type: string
+      default: "true"
+
+  workspaces:
+    - name: source
+
+  tasks:
+    - name: clone
+      taskRef:
+        name: git-clone
+      params:
+        - name: repo-url
+          value: $(params.repo-url)
+        - name: revision
+          value: $(params.revision)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: build
+      runAfter: [clone]
+      taskRef:
+        name: build-image
+      params:
+        - name: app-name
+          value: $(params.image-name)
+        - name: commit
+          value: $(tasks.clone.results.commit)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: deploy
+      runAfter: [build]
+      when:
+        - input: $(params.deploy)
+          operator: in
+          values: ["true"]
+      taskRef:
+        name: deploy-api
+      params:
+        - name: image
+          value: $(tasks.build.results.image-url)
+        - name: commit
+          value: $(tasks.clone.results.commit)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: smoke-test
+      runAfter: [deploy]
+      when:
+        - input: $(params.deploy)
+          operator: in
+          values: ["true"]
+      taskRef:
+        name: smoke-test
+      params:
+        - name: base-url
+          value: http://notes-api:8080
+
+  finally:
+    - name: rollback
+      taskRef:
+        name: rollback-if-failed
+      params:
+        - name: deployment-name
+          value: notes-api
+        - name: deploy-status
+          value: $(tasks.deploy.status)
+        - name: smoke-status
+          value: $(tasks.smoke-test.status)
+
+  results:
+    - name: commit
+      value: $(tasks.clone.results.commit)
+
+    - name: image
+      value: $(tasks.build.results.image-url)
