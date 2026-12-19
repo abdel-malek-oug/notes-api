@@ -1,0 +1,120 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notes-api-stable
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: notes-api-cn
+      track: stable
+  template:
+    metadata:
+      labels:
+        app: notes-api-cn
+        track: stable
+    spec:
+      containers:
+        - name: notes-api
+          image: notes-api:v1
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - secretRef:
+                name: postgres-credentials
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notes-api-canary
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: notes-api-cn
+      track: canary
+  template:
+    metadata:
+      labels:
+        app: notes-api-cn
+        track: canary
+    spec:
+      containers:
+        - name: notes-api
+          image: notes-api:v2
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - secretRef:
+                name: postgres-credentials
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notes-api-stable
+spec:
+  selector:
+    app: notes-api-cn
+    track: stable
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notes-api-canary
+spec:
+  selector:
+    app: notes-api-cn
+    track: canary
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
