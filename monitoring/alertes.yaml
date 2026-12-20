@@ -1,0 +1,121 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: notes-api-alertes
+  namespace: tp-etudiant02
+spec:
+  groups:
+    - name: notes-api.rules
+      rules:
+
+        - alert: NotesApiIndisponible
+          expr: |
+            kube_deployment_status_replicas_available{
+              namespace="tp-etudiant02",
+              deployment="notes-api"
+            } == 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "L'API notes-api est indisponible"
+
+        - alert: NotesApiDegradee
+          expr: |
+            kube_deployment_status_replicas_available{
+              namespace="tp-etudiant02",
+              deployment="notes-api"
+            }
+            <
+            kube_deployment_spec_replicas{
+              namespace="tp-etudiant02",
+              deployment="notes-api"
+            }
+          for: 3m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Nombre de Pods disponibles insuffisant"
+
+        - alert: NotesApiRedemarrages
+          expr: |
+            increase(
+              kube_pod_container_status_restarts_total{
+                namespace="tp-etudiant02",
+                pod=~"notes-api-[a-z0-9]+-[a-z0-9]+",
+                container="notes-api"
+              }[5m]
+            ) > 2
+          labels:
+            severity: warning
+          annotations:
+            summary: "Redémarrages fréquents de notes-api"
+
+        - alert: PostgresArrete
+          expr: |
+            kube_statefulset_status_replicas_ready{
+              namespace="tp-etudiant02",
+              statefulset="postgres"
+            } == 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "PostgreSQL est arrêté"
+
+        - alert: PostgresDisquePresquePlein
+          expr: |
+            (
+              kubelet_volume_stats_used_bytes{
+                namespace="tp-etudiant02",
+                persistentvolumeclaim="notes-data-postgres-0"
+              }
+              /
+              kubelet_volume_stats_capacity_bytes{
+                namespace="tp-etudiant02",
+                persistentvolumeclaim="notes-data-postgres-0"
+              }
+            ) * 100 > 80
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Le stockage PostgreSQL dépasse 80 %"
+
+        - alert: NotesApiErreurs5xx
+          expr: |
+            (
+              sum by (namespace) (
+                rate(notes_api_requests_total{
+                  namespace="tp-etudiant02",
+                  status=~"5.."
+                }[2m])
+              )
+              /
+              sum by (namespace) (
+                rate(notes_api_requests_total{
+                  namespace="tp-etudiant02"
+                }[2m])
+              )
+            ) * 100 > 5
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Plus de 5 % d'erreurs HTTP 5xx"
+
+        - alert: NotesApiLente
+          expr: |
+            histogram_quantile(
+              0.95,
+              sum by (namespace, le) (
+                rate(notes_api_request_duration_seconds_bucket{
+                  namespace="tp-etudiant02"
+                }[5m])
+              )
+            ) > 1
+          for: 3m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Le temps de réponse p95 dépasse 1 seconde"

@@ -1,0 +1,43 @@
+apiVersion: monitoring.coreos.com/v1beta1
+kind: AlertmanagerConfig
+metadata:
+  name: notes-api-notifications
+  namespace: tp-etudiant02
+spec:
+  route:
+    receiver: slack
+    groupBy:
+      - alertname
+      - namespace
+    groupWait: 10s
+    groupInterval: 1m
+    repeatInterval: 1h
+
+    routes:
+      - receiver: slack-email
+        matchers:
+          - name: severity
+            value: critical
+            matchType: "="
+
+  receivers:
+    - name: slack
+      slackConfigs:
+        - channel: "#alert-ocp"
+          sendResolved: true
+          title: '[{{ .Status }}] {{ .CommonLabels.alertname }} - {{ .CommonLabels.namespace }}'
+          text: '{{ .CommonAnnotations.summary }}'
+
+    - name: slack-email
+      slackConfigs:
+        - channel: "#alert-ocp"
+          sendResolved: true
+          title: '[{{ .Status }}] {{ .CommonLabels.alertname }} - {{ .CommonLabels.namespace }}'
+          text: '{{ .CommonAnnotations.summary }}'
+
+      emailConfigs:
+        - to: "ouguenounimalek@gmail.com"
+          sendResolved: true
+          headers:
+            - key: Subject
+              value: '[{{ .Status }}] {{ .CommonLabels.alertname }} - {{ .CommonLabels.namespace }}'
